@@ -1,0 +1,28 @@
+[workspace]
+authors = []
+channels = ["conda-forge"]
+name = "colabfold-cuda"
+platforms = [
+  { name = "linux-64-cuda13", subdir = "linux-64", cuda = "13.0" },
+  { name = "linux-64-cuda12", subdir = "linux-64", cuda = "12.9" },
+]
+version = "0.1.0"
+
+[tasks]
+build = "pixi run bash build.sh"
+
+[dependencies]
+cuda-toolkit = "*"
+python = ">=3.10"
+cxx-compiler = "*"
+bash = ">=5.3,<6"
+curl = "*"
+gzip = "*"
+zstd = "*"
+
+[target.linux-64-cuda13.dependencies]
+cuda-version = "13.*"
+
+
+[target.linux-64-cuda12.dependencies]
+cuda-version = ">=12.9,<13"
