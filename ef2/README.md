@@ -107,7 +107,7 @@ never fetched from the network behind it. Folds are the same either way.
 |---|---|---|
 | `--out=<path>` | `fold.pdb` | the structure; the other outputs are named after it |
 | `--save-embeddings`, `--embeddings-only` | | save the [embeddings](#output) with the fold or stop after the trunk (one GPU, without frames, server or oracle) |
-| `--seed=N` | 0 | the sampler's noise (a job's `modelSeeds` are not read) |
+| `--seed=N` | a `--job`'s first `modelSeeds`, else 0 | the sampler's noise |
 | `--steps=N` | 200 | scheduled sampler steps, of which the levels above sigma 256 are dropped: 200 runs 134 - what biohub's own `ESMFold2Processor.fold` runs. The checkpoint's `inference_num_steps` (14, 10 run; 68 in 2.1) is only its `model.forward` default, and tears per-atom tokens apart; `--steps=64` (44 run) is the cheaper floor for those |
 | `--passes=N` | the checkpoint's (its recycles + 1, else 4) | trunk passes |
 | `--defaults` | | biohub's own `ESMFold2Processor.fold` settings where unset: 21 passes (its `num_loops` 20). Its 200 steps, its language-model dropout of 0.3 (over the checkpoints' 0.25, a fresh mask each pass) and its MSA handling (a fresh 1,024-row draw every pass, one 10% column mask for the fold) are already the defaults. On the CASP17 12er (5 seeds) 21 passes did not help, mean lDDT 0.82 against 0.84 at 4 - measured before the per-pass draw and the 0.3 |
@@ -116,7 +116,7 @@ never fetched from the network behind it. Folds are the same either way.
 | `--save-plm-embeddings` | | save [per-residue ESM-C states](../plm/README.md#during-folding) for a single local job |
 | `--gpus=N\|all` | 1 | the trunk across several GPUs, one process a GPU - not with `--batch` or `--frames` |
 | `--weights-dir=<dir>` | `~/.cache/localfold` | where the weights are kept, and downloaded to when absent |
-| `--batch=<file>` | | every line of `<file>` (`<out> <input flags>`, quoted as a shell would) in one process: the weights load once, every fold after the first is warm, and each line is featurised while the ones before it fold. A line may set its own `--seed`, `--steps`, `--passes` and sampler flags (`fold_s1.cif --job=x.json --seed=1`); the command's input flags apply to every line, its `--seed`/`--steps` to every line that does not set its own. Each output is byte-identical to folding that line alone. A line that cannot be featurised is reported and skipped, and the batch exits 1 |
+| `--batch=<file>`, `--serve=<dir>`, `--server=<dir>` | | many folds on one warm process ([Many folds](../README.md#many-folds)). A line or a served job may set its own `--seed`, `--steps`, `--passes`, `--defaults`, `--msa-draw`, sampler flags, `--inputs-window`, `--frames` and the inference options below. Each output is byte-identical to folding that line alone |
 
 Advanced options:
 
@@ -132,8 +132,8 @@ Advanced options:
 ### Inference options
 
 The draw and output flags work for a single fold on one GPU or across `--gpus=N`.
-On one GPU, a resident server accepts them per request. For `--batch`, set them on
-the command line for the entire batch.
+On one GPU, a resident server accepts them per request, and a `--batch` line may set
+its own.
 
 The draws use the fold's `--seed`. Probabilities range from 0 to 1, so `--lm-mask-rate=0.1`
 masks each residue with a 10% probability. An `--oracle` check fixes the draws and

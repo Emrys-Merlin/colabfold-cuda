@@ -79,7 +79,7 @@ static std::string writeWarmInput(int T, int A) {
 // written - every weight conversion, cuBLAS plan and kernel module loaded while the real input is exported
 static LF_TLS bool saveEmbeddings = false, embeddingsOnly = false;
 struct Opts { std::string dir, oracle, out; uint64_t seed; SamplerSettings sampler; bool profile; bool stepsGiven = false;
-              int passes = 0; InferenceOptions options; bool savePlm = false; };     // (--passes=N: the trunk's passes; 0 the bundle's, meta/loops + 1, else 4)
+              int passes = 0; InferenceOptions options; bool savePlm = false; bool seedGiven = false; };     // (--passes=N: the trunk's passes; 0 the bundle's, meta/loops + 1, else 4)
 // --frames=DIR: the trunk's contact map (contacts-00-of-01.u8, a byte a pair) and every sampler step's
 // prediction (frame-SSSS-NNNN.pdb), written through common.cuh's AsyncTap so the fold does not wait for them
 static std::string FRAMES_DIR;
@@ -108,7 +108,8 @@ __global__ void contactsK(const float* logits, const int* contactBins, float* ou
 // lm_dropout 0.3 (trunk.cuh, EF2_FOLD_LM_DROPOUT) are this port's defaults
 constexpr int RUN_DEFAULT_PASSES = 21;
 static int foldInput(const Opts& o, bool warm) {
-  const std::string& oracle = o.oracle; const std::string& out = o.out; uint64_t seed = o.seed;
+  const std::string& oracle = o.oracle; const std::string& out = o.out;   // --seed, else the job's modelSeeds[0] (the featuriser's job.seed, af3's rule), else 0
+  uint64_t seed = o.seedGiven || !M.has("job.seed") ? o.seed : (uint64_t)M.meta("job.seed");
   // a bundle that states its sampler (the released models: tools/export_esmfold2_trunk.py) is sampled with its
   // levels and churn - but not its meta/samplerSteps, the checkpoint's inference_num_steps (14), which is only
   // model.forward's default: biohub's fold() runs 200 (sampler.cuh), and so does this port unless --steps says
@@ -144,13 +145,14 @@ static int foldInput(const Opts& o, bool warm) {
   int T = (int)M.meta("meta/tokens");
   buildBonds(T);
   // (af3-any-model's ESM-C blob carries no header: its shapes say the tower - 80 blocks of 2560, heads of 64)
+  // (through towerKey: a float32 export names the same tower c/blocks/<k>/...)
   int blobLayers = 0;
-  while (M.has("c/esmc/blocks/qkv/" + std::to_string(blobLayers) + "/weights")) ++blobLayers;
+  while (M.has(towerKey("blocks/" + std::to_string(blobLayers) + "/qkv/weights"))) ++blobLayers;
   // the residual scale is the architecture's, sqrt(layers / 36) (esm's EsmcTransformerStack; biohub's 300M runs
   // 0.912871): derived, not read - tools/export_esmc_model.py wrote 1.0 for every tower and the published 300M bundle
   // carries it (its language-model pair 8.1e-3 from biohub's with 1.0, 2.2e-3 derived, on Metal: metal/README.md)
   const int layers = blobLayers;
-  const int width = (int)dimOf("c/esmc/embed/weights", 1);
+  const int width = (int)dimOf(towerKey("embed/weights"), 1);
   Esmc e{(int)M.meta("meta/lm_rows"), width, width / 64, (int)dimOf(towerKey("blocks/0/fc2/weights"), 0),
          layers, (int)M.meta("meta/pairChannels"), (float)sqrt(layers / 36.0)};
   say("ESMFold2: %d tokens, %d atoms, %d tower rows\n", T, (int)M.meta("meta/atoms"), e.rows);
@@ -241,6 +243,10 @@ static int foldInput(const Opts& o, bool warm) {
   }
   if (o.savePlm && !warm && !e.rows) { fprintf(stderr, "no protein chain to export\n"); return 1; }
   const int* ids = Idev("lm/ids");
+  if (!warm && opts.lmMask > 0 && !e.rows) {
+    fprintf(stderr, "--lm-mask-rate masks the language model's rows, and this input has none (no protein chain)\n");
+    return 1;
+  }
   if (!warm && opts.lmMask > 0 && e.rows) {
     int* masked = scratch<int>("shim.masked", e.rows);
     maskLmK<<<blocks(e.rows), 256, 0, STREAM>>>(ids, masked, e.rows, opts.lmMask, seed);
@@ -599,7 +605,7 @@ static int foldMain(int argc, char** argv) {
   // the big-input paths when SHORT_PAIR_TIMES x the f32 pair does not fit the room (af3's common.cuh, shortPair)
   SHORT_PAIR_TIMES = 18;
   bool savePlm = false;
-  std::string weights, foldBundle, esmcBundle, oracle, out = "fold.pdb"; uint64_t seed = 0; SamplerSettings sampler; bool waitInput = false, waitForever = false, profile = false, stepsGiven = false; std::string warmShape, serveDir; int passes = 0; bool defaults = false;
+  std::string weights, foldBundle, esmcBundle, oracle, out = "fold.pdb"; uint64_t seed = 0; SamplerSettings sampler; bool waitInput = false, waitForever = false, profile = false, stepsGiven = false; std::string warmShape, serveDir; int passes = 0; bool defaults = false; bool seedGiven = false;
   // the fast path is the default; --exact is the float32 path the oracles hold to 1e-6 (--fast is still accepted)
   { bool ex = false, fa = false;
     for (int i = 2; i < argc; ++i) { ex |= !strcmp(argv[i], "--exact"); fa |= !strcmp(argv[i], "--fast"); }
@@ -620,7 +626,7 @@ static int foldMain(int argc, char** argv) {
     else if (!strcmp(argv[i], "--profile")) profile = true;
     else if (!strcmp(argv[i], "--detach-output")) DETACH = true;
     else if (!strncmp(argv[i], "--frames=", 9)) FRAMES_DIR = argv[i] + 9;   // stream the trunk's contacts and the sampler's frames
-    else if (!strncmp(argv[i], "--seed=", 7)) seed = strtoull(argv[i] + 7, nullptr, 10);
+    else if (!strncmp(argv[i], "--seed=", 7)) { seed = strtoull(argv[i] + 7, nullptr, 10); seedGiven = true; }
     else if (!strncmp(argv[i], "--steps=", 8)) { sampler.steps = atoi(argv[i] + 8); stepsGiven = true; }
     else if (!strcmp(argv[i], "--defaults")) defaults = true;         // biohub's fold(): 21 passes (RUN_DEFAULT_PASSES)
     else if (!strncmp(argv[i], "--passes=", 9)) {                     // the trunk's passes (the bundle's when absent)
@@ -636,6 +642,11 @@ static int foldMain(int argc, char** argv) {
   }
   if (saveEmbeddings && (mg::WORLD > 1 || !serveDir.empty() || !FRAMES_DIR.empty() || !oracle.empty() || out == "/dev/null")) {
     fprintf(stderr, "embedding export requires one local job with fixed passes and an output prefix\n");
+    return 1;
+  }
+  if (embeddingsOnly && (options.distogram || options.distogramProbs || options.scores || savePlm)) {   // (it stops at the trunk)
+    fprintf(stderr, "--embeddings-only stops before the distogram and the confidence head: no --distogram-logits, "
+                    "--save-distogram, --confidence-arrays or --save-plm-embeddings\n");
     return 1;
   }
   if (!FRAMES_DIR.empty() && !framesDirReady(FRAMES_DIR)) return 1;
@@ -687,7 +698,7 @@ static int foldMain(int argc, char** argv) {
     fprintf(stderr, "--save-plm-embeddings requires one local ESMFold2 job\n");
     return 1;
   }
-  Opts o{argv[1], oracle, out, seed, sampler, profile, stepsGiven, passes, options, savePlm};
+  Opts o{argv[1], oracle, out, seed, sampler, profile, stepsGiven, passes, options, savePlm, seedGiven};
   // The warm-up runs WHILE the weights go up (0.24 s for 2.9 GB, the GPU otherwise idle): its kernels
   // read a copy still arriving, so its answers are garbage, and everything derived from the weights
   // is forgotten after it. The warm fold needs only the shapes - it loads every kernel module and
@@ -747,7 +758,7 @@ static int foldMain(int argc, char** argv) {
       bool jobDefaults = false, jobPasses = false;
       for (auto& f : flags) {
         if (!f.compare(0, 6, "--out=")) j.out = f.substr(6);
-        else if (!f.compare(0, 7, "--seed=")) j.seed = strtoull(f.c_str() + 7, nullptr, 10);
+        else if (!f.compare(0, 7, "--seed=")) { j.seed = strtoull(f.c_str() + 7, nullptr, 10); j.seedGiven = true; }
         else if (!f.compare(0, 8, "--steps=")) { j.sampler.steps = atoi(f.c_str() + 8); j.stepsGiven = true; }
         else if (f == "--defaults") jobDefaults = true;
         else if (!f.compare(0, 9, "--passes=")) {

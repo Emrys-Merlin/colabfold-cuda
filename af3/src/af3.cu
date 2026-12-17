@@ -190,6 +190,9 @@ static int foldMain(int argc, char** argv) {
   if (pairFp32 && !embeddingsOnly) {
     fprintf(stderr, "--pair-precision=fp32 requires --embeddings-only\n"); return 1;
   }
+  if (savePlm && !serveDir.empty()) {     // (refused here, not by every job the server is handed)
+    fprintf(stderr, "--save-plm-embeddings requires one local Chai-1 protein job with its ESM2 tower: not --serve\n"); return 1;
+  }
   if (embeddingsOnly && (!framesDir.empty() || !serveDir.empty() || saveDistogram)) {
     fprintf(stderr, "--embeddings-only requires no frames, no server and no distogram\n"); return 1;
   }
@@ -598,6 +601,8 @@ static int foldMain(int argc, char** argv) {
     const bool profiling = profile;
     if (profiling && gi == 0) prof::start();
     ++SCORE_ATOMS_GEN;                                // (this fold's input: its atoms are read once, scores.cuh)
+    // Each seed group needs fresh counters and a new time origin, including in --serve.
+    if (STAGES) { STAGE_MS.clear(); stage(nullptr); }
     auto f0 = clock();
     // A recycle pass is ~1000 launches with identical shapes and pointers, so from the second pass on
     // it replays as one CUDA graph, captured from that pass (the first has sized every scratch buffer)
